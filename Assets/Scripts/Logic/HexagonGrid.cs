@@ -1,11 +1,9 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 
 public class HexagonGrid
 {
     private int size;
-    private int habitatSize;
     private Dictionary<int, Hex> hexes = new Dictionary<int, Hex>();
     private readonly List<(int x, int y)> evenRowDirections = new()
     {
@@ -27,10 +25,9 @@ public class HexagonGrid
         (-1, 0)
     };
 
-    public HexagonGrid(int size, int habitatSize = 1)
+    public HexagonGrid(int size)
     {
         this.size = size;
-        this.habitatSize = habitatSize;
         // initialize hexes with IDs and coordinates
         for (int row = 0; row < size; row++)
         {
@@ -48,7 +45,7 @@ public class HexagonGrid
     }
 
     public Hex GetHexById(int id) => hexes.ContainsKey(id) ? hexes[id] : null;
-    public Hex GetHexByCoords(int col, int row) => hexes.ContainsKey(GetId(col, row)) ? hexes[GetId(col, row)] : null;
+    public Hex GetHexByCoords(int col, int row) => hexes.ContainsKey(GetId(col, row)) ? hexes[GetId(col,row)] : null;
 
     public List<(int col, int row)> GetValidNeighbors(int col, int row)
     {
@@ -62,6 +59,10 @@ public class HexagonGrid
             if (newCol >= 0 && newCol < size && newRow >= 0 && newRow < size)
             {
                 neighbors.Add((newCol, newRow));
+            }
+            else
+            {
+                // Do nothing
             }
         }
         return neighbors;
@@ -80,7 +81,7 @@ public class HexagonGrid
         }
         return selectedNeighbors;
     }
-
+        
     public void PrintGrid()
     {
         for (int row = size - 1; row >= 0; row--)
@@ -141,15 +142,11 @@ public class HexagonGrid
         return typeGrid;
     }
 
-    public List<(int col, int row)> GetHabitatCells()
-    {
+    public List<(int col, int row)> GetHabitatCells() {
         var habitatCells = new List<(int col, int row)>();
-        for (var i = 1; i <= (size * size); i++)
-        {
+        for (var i = 1; i <= (size * size); i++) {
             var hex = GetHexById(i);
-            // Check for specific type or string
-            if (hex.Type == "habitat")
-            {
+            if (hex.Type == "habitat") {
                 habitatCells.Add((hex.Col, hex.Row));
             }
         }
@@ -159,41 +156,50 @@ public class HexagonGrid
     // Given a list of selected hexes, return true if the goal
     // hex can be reached from the start hex through the selected hexes.
     // Also returns set of visited hexes.
-    public (bool, HashSet<(int col, int row)>) isValidCorridor(List<(int col, int row)> selected)
+    public (bool, HashSet<(int col, int row)>)  isValidCorridor(List<(int col, int row)> selected)
     {
         var status = false;
-
-        // DYNAMICALLY FIND START AND END
+        // Start and goal are the first and last habitat cells found in the grid
         var habitats = GetHabitatCells();
         if (habitats.Count < 2) return (false, new HashSet<(int, int)>());
-
-        // We assume the first found is Start and the last found is Goal.
-        // This connects any two distinct habitat points found in the grid.
         var start = habitats[0];
         var goal = habitats[habitats.Count - 1];
 
         var selectedList = new List<(int col, int row)>(selected);
-
-        // Ensure start and goal are considered "selected" so DFS can traverse them
-        if (!selectedList.Contains(start)) selectedList.Add(start);
-        if (!selectedList.Contains(goal)) selectedList.Add(goal);
-
+        selectedList.Add(start);
+        selectedList.Add(goal);
         // Perform DFS from the start using GetSelectedNeighbors to check if we can reach the goal.
         var stack = new Stack<(int col, int row)>();
         stack.Push(start);
         var visited = new HashSet<(int col, int row)>();
         visited.Add(start);
+
+        var habitatSize = 1;
+        if (habitats.Contains((1, 0))) {
+            habitatSize = 3;
+        }
+        
+        if (habitatSize == 3) {
+            selectedList.Add((0, 1));
+            selectedList.Add((1, 0));
+            selectedList.Add((size-1, size-2));
+            selectedList.Add((size-2, size-1));
+        }
         while (stack.Count > 0)
         {
             var current = stack.Pop();
-            if (current == goal) { status = true; }
+            if (current == goal) {status = true;}
             var neighbors = GetSelectedNeighbors(current.col, current.row, selectedList);
-            foreach ((int col, int row) neighbor in neighbors)
+            foreach ((int col, int row) neighbor in neighbors) 
             {
                 if (!visited.Contains(neighbor))
                 {
                     stack.Push(neighbor);
                     visited.Add(neighbor);
+                }
+                else
+                {
+                    // Do nothing
                 }
             }
         }
@@ -204,8 +210,7 @@ public class HexagonGrid
     public int GetTotalCorridorUtility(List<(int col, int row)> selected)
     {
         int totalUtility = 0;
-        foreach (var (col, row) in selected)
-        {
+        foreach (var (col, row) in selected) {
             var hex = GetHexByCoords(col, row);
             totalUtility += hex.Utility;
         }
@@ -213,22 +218,31 @@ public class HexagonGrid
     }
 
     // Given a list of selected hexes, return the position of a hint from the optimal grid.
-    public (int col, int row) GetHint(List<(int col, int row)> selected, HashSet<(int col, int row)> alreadyRevealed)
-    {
+    public (int col, int row) GetHint(List<(int col, int row)> selected, HashSet<(int col, int row)> _revealedHints) {
         var choices = new List<(int col, int row)>();
         var habitatCells = GetHabitatCells();
         var optimalGrid = GetOptimalGrid();
-        for (int row = 0; row < size; row++)
-        {
-            for (int col = 0; col < size; col++)
-            {
-                if (optimalGrid[col, row] == 1 && (!selected.Contains((col, row)) && !habitatCells.Contains((col, row)) && !alreadyRevealed.Contains((col, row))))
-                {
+        for (int row = 0; row < size; row++) {
+            for (int col = 0; col < size; col++) {
+                
+                if (optimalGrid[col, row] == 1 && 
+                    (
+                        !selected.Contains((col, row)) && 
+                        !habitatCells.Contains((col, row)) && 
+                        !_revealedHints.Contains((col, row)))
+                    ) {
                     choices.Add((col, row));
                 }
             }
         }
-        if (choices.Count == 0) return (-1, -1);
-        return choices[new Random().Next(choices.Count)];
+
+        if (choices.Count == 0) {
+            return (-1, -1);
+        }
+        else {
+            return choices[new Random().Next(choices.Count)];
+        }
     }
 }
+
+
