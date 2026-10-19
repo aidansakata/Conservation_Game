@@ -45,6 +45,57 @@ public static class FixPassCheck
     [MenuItem("Tools/FixPass/F-2 Road corridor in game")] public static void RunF2() => Arm("F2");
     [MenuItem("Tools/FixPass/F-7 Full loop levels 1-9")] public static void RunF7() => Arm("F7");
 
+    // Full-corpus replay (edit mode). For every landscape in every level bundle, select the
+    // optimalData cells minus habitat, then ask the shipping HexagonGrid.isValidCorridor whether
+    // that selection connects, and GridManager.IsLockedType whether every cell can be bought.
+    [MenuItem("Tools/FixPass/F-2 Full-corpus replay")]
+    public static void CorpusReplay()
+    {
+        int total = 0, connected = 0, buyable = 0, both = 0;
+        var fails = new List<string>();
+        string root = Path.Combine(Application.streamingAssetsPath, "Levels");
+        foreach (var file in Directory.GetFiles(root, "level-*.bundle.json").OrderBy(f => f))
+        {
+            var bundle = JsonUtility.FromJson<ReplayBundle>(File.ReadAllText(file));
+            foreach (var e in bundle.entries)
+            {
+                var lj = JsonUtility.FromJson<LevelJson>(e.json);
+                int w = lj.width;
+                // Mirror GridManager.InitializeLogicGrid.
+                var hg = new HexagonGrid(w);
+                for (int y = 0; y < lj.height; y++)
+                    for (int x = 0; x < w; x++)
+                    {
+                        int idx = y * w + x; var hex = hg.GetHexByCoords(x, y);
+                        hex.Optimal = lj.optimalData[idx];
+                        hex.Utility = lj.utilities[idx];
+                        hex.Type = string.IsNullOrEmpty(lj.tileTypes[idx]) ? "forest" : lj.tileTypes[idx].Trim().ToLower();
+                    }
+                var sel = new List<(int col, int row)>();
+                bool allBuyable = true;
+                for (int i = 0; i < w * lj.height; i++)
+                {
+                    string t = lj.tileTypes[i].Trim().ToLower();
+                    if (lj.optimalData[i] != 1 || t == "habitat") continue;
+                    sel.Add((i % w, i / w));
+                    if (GridManager.IsLockedType(t)) allBuyable = false;
+                }
+                var (ok, _) = hg.isValidCorridor(sel);
+                total++;
+                if (ok) connected++;
+                if (allBuyable) buyable++;
+                if (ok && allBuyable) both++; else if (fails.Count < 10) fails.Add($"{e.id} connected={ok} allBuyable={allBuyable}");
+            }
+        }
+        string msg = $"[FixPass] CORPUS REPLAY {both}/{total} connected and fully purchasable  (connected {connected}/{total}, every cell purchasable {buyable}/{total})";
+        foreach (var f in fails) msg += "\n[FixPass]   FAIL " + f;
+        File.WriteAllText(LOG, msg + "\nFINISHED\n");
+        Debug.Log(msg);
+    }
+
+    [Serializable] class ReplayEntry { public string id; public string json; }
+    [Serializable] class ReplayBundle { public List<ReplayEntry> entries; }
+
     static void Arm(string run)
     {
         SessionState.SetString(RUN, run);

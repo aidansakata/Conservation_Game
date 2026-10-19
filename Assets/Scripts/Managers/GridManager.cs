@@ -573,12 +573,13 @@ public class GridManager : MonoBehaviour
                 ? d.tileTypes[idx].Trim().ToLower()
                 : "forest";
             wTile.Type = tileTypeStr;
-            if (tileTypeStr == "habitat" || tileTypeStr == "road")
-                wTile.Locked = true;
-            else
-                wTile.Locked = false;
+            wTile.Locked = IsLockedType(tileTypeStr);
         }
     }
+
+    // Only habitat is locked: the two habitat terminals belong to the model, not the player.
+    // Road is purchasable -- the optimal corridor crosses road on some landscapes.
+    public static bool IsLockedType(string tileType) => tileType == "habitat";
 
     // Repaints one cell back to its original terrain tile from level data (via _tileTypeMap, the same
     // source PaintTiles uses). Unlocks the cell's color flags so subsequent SetColor tints apply.
