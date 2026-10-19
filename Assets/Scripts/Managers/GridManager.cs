@@ -34,6 +34,15 @@ public class GridManager : MonoBehaviour
     [SerializeField] private TileBase goldTile;                 // optimal-corridor highlight tile (assign in Inspector)
     [SerializeField] private TextMeshProUGUI levelLabel;        // scene "Level Label"; written in LoadComplete
 
+    // Readability variants. These exist so the owner can compare options side by side; the
+    // defaults are placeholders, not a decision.
+    public enum CityLabelStyle { Current, LargerFont, BlackWithWhiteOutline, WhiteHeavierOutline }
+    public enum HintMarkStyle { GoldAsterisk, GoldText }
+    [Header("Readability variants (owner to choose)")]
+    [SerializeField] private CityLabelStyle cityLabelStyle = CityLabelStyle.Current;
+    [SerializeField] private HintMarkStyle hintMarkStyle = HintMarkStyle.GoldAsterisk;
+    [SerializeField] private float hintLabelSeconds = 3f;
+
     [Header("Grid Size Presets")]
     [Tooltip("Per grid-size (width x height) transform for the Grid root. Keyed by loaded dimensions, NOT level number. The camera stays fixed; the grid is hand-placed per size.")]
     [SerializeField] private List<GridSizePreset> gridSizePresets = new List<GridSizePreset>
@@ -72,6 +81,22 @@ public class GridManager : MonoBehaviour
     private LevelDefinition _currentDef;
     private Coroutine _budgetWarningCoroutine;
 
+    // Cell treatments drawn over the terrain (purchased, reveal states) instead of tinting it,
+    // so a state reads the same on every land type.
+    private enum CellMark { Purchased, Overlap, PlayerOnly, OptimalOnly }
+    private static readonly Color MarkWhite = new Color(1f, 1f, 1f, 1f);
+    private static readonly Color MarkGold = new Color(1f, 0.78f, 0.12f, 1f);
+    private static readonly Color MarkRed = new Color(0.95f, 0.15f, 0.12f, 1f);
+    private static readonly Color HintGold = new Color(1f, 0.8f, 0.2f, 1f);
+    private readonly Dictionary<Vector3Int, SpriteRenderer> _cellMarks = new();
+    private readonly Dictionary<Vector3Int, TextMeshPro> _labelByCell = new();
+    private readonly List<GameObject> _hintMarks = new();
+    private Sprite _solidRing, _dashedRing;
+    private Vector2 _ringSpriteSize;
+    private bool _revealShown;
+    private GameObject _revealLegend;
+    private bool _lastSubmitDisconnected;
+
     void Awake()
     {
         instance = this;
@@ -93,7 +118,13 @@ public class GridManager : MonoBehaviour
             var pc = popupCanvasGO.AddComponent<Canvas>();
             pc.renderMode = RenderMode.ScreenSpaceOverlay;
             pc.sortingOrder = 100;
-            popupCanvasGO.AddComponent<CanvasScaler>();
+            // Scale with the screen like the scene Canvas, so the popup stays inside the frame
+            // at every resolution instead of holding its 1920x1080 pixel size.
+            var scaler = popupCanvasGO.AddComponent<CanvasScaler>();
+            scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
+            scaler.referenceResolution = new Vector2(1920f, 1080f);
+            scaler.screenMatchMode = CanvasScaler.ScreenMatchMode.MatchWidthOrHeight;
+            scaler.matchWidthOrHeight = 0.5f;
             popupCanvasGO.AddComponent<GraphicRaycaster>();
             popupCanvas = pc;
         }
@@ -199,7 +230,9 @@ public class GridManager : MonoBehaviour
         var lj = JsonUtility.FromJson<LevelJson>(json);
         var d = LevelDefinitionMapper.FromJson(lj);
 
-        if (d.ecoData1 == null || d.ecoData1.Count == 0 || (d.ecoData1.Count > 0 && d.ecoData1[1] == 0))
+        // Habitat cells legitimately carry utility 0, so a single zero (e.g. at index 1) is not a
+        // sign of a failed parse; only an empty or all-zero list is.
+        if (d.ecoData1 == null || d.ecoData1.Count == 0 || d.ecoData1.TrueForAll(v => v == 0))
         {
             Debug.LogWarning("EcoData1 appears empty/zero. Attempting Manual Parse...");
             d.ecoData1 = ManualParseList(json, "\"utilities\"");
@@ -307,6 +340,8 @@ public class GridManager : MonoBehaviour
         tilesManager.budget = _currentDef.budget;
         tilesManager.boughtTiles.Clear();
         _revealedHints.Clear();
+        ClearBoardMarks();
+        ApplyLabelStyles();
 
         if (_submitPopup != null)
             _submitPopup.SetActive(false);
@@ -356,6 +391,7 @@ public class GridManager : MonoBehaviour
         if (ecoCount == 0) Debug.LogError("CRITICAL: EcoData1 is EMPTY. Tiles will have 0 Value.");
 
         ApplyGridPresetForSize(def.width, def.height);
+        ClearBoardMarks();
         PaintTiles(def);
         ApplyToWorldTiles(def);
         if (showCellValues && valueLabelPrefab != null) SpawnValueLabels(def);
@@ -429,8 +465,9 @@ public class GridManager : MonoBehaviour
                     label.text = "HINT";
                     label.color = Color.yellow;
                     label.fontSize = hintLabelFontSize;
-                    Destroy(label.gameObject, 3f);
+                    Destroy(label.gameObject, hintLabelSeconds);
                 }
+                StartCoroutine(SettleHint(tile, _currentDef));
                 Debug.Log($"Hint highlighted at: {hintPos}");
             }
         }
@@ -438,6 +475,56 @@ public class GridManager : MonoBehaviour
         {
             Debug.Log("No hint available (or grid error): " + e.Message);
         }
+    }
+
+    // Once the HINT label has cleared, drop the dark highlight and leave a lasting mark that the
+    // cell is part of the best corridor.
+    private IEnumerator SettleHint(WorldTile tile, LevelDefinition forDef)
+    {
+        yield return new WaitForSeconds(hintLabelSeconds);
+        if (!ReferenceEquals(forDef, _currentDef) || _revealShown) yield break;
+        if (!_revealedHints.Contains((tile.LocalPlace.x, tile.LocalPlace.y))) yield break;   // reset since
+
+        tile.TilemapMember.SetTileFlags(tile.LocalPlace, TileFlags.None);
+        tile.TilemapMember.SetColor(tile.LocalPlace, Color.white);
+        ApplyHintMark(tile.LocalPlace);
+    }
+
+    private void ApplyHintMark(Vector3Int cell)
+    {
+        _labelByCell.TryGetValue(cell, out var valueLabel);
+        if (hintMarkStyle == HintMarkStyle.GoldText)
+        {
+            if (valueLabel != null) valueLabel.color = HintGold;
+            return;
+        }
+
+        if (valueLabelPrefab == null) return;
+        var star = Instantiate(valueLabelPrefab, labelsParent ? labelsParent : tilemap.transform.parent);
+        star.name = "HintMark";
+        var gridScale = tilemap.transform.parent ? tilemap.transform.parent.lossyScale.x : 1f;
+        float w = _ringSpriteSize.x > 0f ? _ringSpriteSize.x : tilemap.cellSize.x;
+        star.transform.position = tilemap.GetCellCenterWorld(cell)
+                                  + new Vector3(0.24f * w * gridScale, 0.12f * w * gridScale, -1f);
+        star.text = "*";
+        star.alignment = TextAlignmentOptions.Center;
+        star.fontSize = costLabelFontSize * 2.2f;
+        star.fontStyle = FontStyles.Bold;
+        star.color = HintGold;
+        star.outlineWidth = 0.3f;
+        star.outlineColor = Color.black;
+        _hintMarks.Add(star.gameObject);
+    }
+
+    // The sidebar shows the running utility sum while building; after a submit that does not
+    // connect it shows 0, matching the popup, until the corridor changes again.
+    public int DisplayedScore => _lastSubmitDisconnected ? 0 : (tilesManager != null ? tilesManager.score : 0);
+
+    // Called by TileFunctions whenever a purchase or sale changes the corridor.
+    public void OnCorridorChanged()
+    {
+        _lastSubmitDisconnected = false;
+        if (_revealShown) EndReveal();
     }
 
     public void OnSubmitClicked()
@@ -461,25 +548,44 @@ public class GridManager : MonoBehaviour
         float rawScore = tilesManager != null ? tilesManager.score : 0f;
         float pct = Mathf.Round((rawScore / _currentOptUtil) * 100f);
 
-        Debug.Log($"[Submit] isConnected={isConnected}, rawScore={rawScore}, optUtil={_currentOptUtil}, optimalDataCount={(_currentDef?.optimalData != null ? _currentDef.optimalData.Count : -1)}");
-        if (_submitPopup != null) _submitPopup.SetActive(true);
+        // The best corridor's own numbers: optUtil, and the patches it leaves from the same budget.
+        int bestCost = 0;
+        if (_currentDef != null)
+            for (int i = 0; i < _currentDef.CellCount && i < _currentDef.optimalData.Count; i++)
+                if (_currentDef.optimalData[i] == 1 && !IsLockedType(_currentDef.tileTypes[i].Trim().ToLower()))
+                    bestCost += (i < _currentDef.costData.Count) ? _currentDef.costData[i] : 1;
+        int bestLeft = (_currentDef != null ? _currentDef.budget : 0) - bestCost;
+        int playerLeft = tilesManager.budget;
 
+        Debug.Log($"[Submit] isConnected={isConnected}, rawScore={rawScore}, optUtil={_currentOptUtil}, pct={pct}, optimalDataCount={(_currentDef?.optimalData != null ? _currentDef.optimalData.Count : -1)}");
+        if (_submitPopup != null) _submitPopup.SetActive(true);
+        _lastSubmitDisconnected = !isConnected;
+
+        if (_scoreText != null)
+        {
+            // Same size on every submit; a failed submit used to leave it at 22.
+            _scoreText.fontStyle = FontStyles.Normal;
+            _scoreText.enableAutoSizing = true;
+            _scoreText.fontSizeMin = 14f;
+            _scoreText.fontSizeMax = 22f;
+        }
+
+        string best = $"<b>Best</b>  {_currentOptUtil} pts · {bestLeft} {(bestLeft == 1 ? "patch" : "patches")} left";
         if (isConnected)
         {
             if (_resultText != null)
-                _resultText.text = "Your corridor was tested by Pawl";
+                _resultText.text = "Pawl made it through your corridor!";
             if (_scoreText != null)
-                _scoreText.text = $"{(int)rawScore} pts";
+                _scoreText.text = $"<b>You</b>  {(int)rawScore} pts · {playerLeft} {(playerLeft == 1 ? "patch" : "patches")} left\n" +
+                                  $"{best}\n" +
+                                  $"<b>{pct}%</b> of the best corridor";
         }
         else
         {
             if (_resultText != null)
-                _resultText.text = "Your corridor was tested by Pawl";
+                _resultText.text = "Pawl couldn't get through.";
             if (_scoreText != null)
-            {
-                _scoreText.text = "Path not connected.\nConnect both habitats to score.";
-                _scoreText.fontSize = 22;
-            }
+                _scoreText.text = "Not connected: <b>0 pts</b>\nConnect both habitats to score.\n" + best;
         }
     }
 
@@ -608,6 +714,8 @@ public class GridManager : MonoBehaviour
             {
                 int idx = y * d.width + x;
                 if (idx < 0 || idx >= d.CellCount) continue;
+                // Habitat carries no utility; the blue tile alone marks it.
+                if (idx < d.tileTypes.Count && d.tileTypes[idx] != null && d.tileTypes[idx].Trim().ToLower() == "habitat") continue;
                 int val = (d.ecoData1 != null && idx < d.ecoData1.Count) ? d.ecoData1[idx] : 0;
                 var cell = new Vector3Int(x, y, 0);
                 var world = tilemap.GetCellCenterWorld(cell);
@@ -625,7 +733,48 @@ public class GridManager : MonoBehaviour
                     tmp.outlineColor = Color.black;
                 }
                 spawnedLabels.Add(label);
+                _labelByCell[cell] = label;
             }
+        ApplyLabelStyles();
+    }
+
+    // Base label look, plus the selected city variant. Re-run on reset so hint gold text clears.
+    private void ApplyLabelStyles()
+    {
+        if (_currentDef == null) return;
+        foreach (var kv in _labelByCell)
+        {
+            var tmp = kv.Value;
+            if (tmp == null) continue;
+            int idx = kv.Key.y * _currentDef.width + kv.Key.x;
+            bool city = idx < _currentDef.tileTypes.Count && _currentDef.tileTypes[idx].Trim().ToLower() == "city";
+
+            // An SDF outline grows inward as well as outward, so the outline variants dilate the
+            // face to keep the glyph from being eaten. fontMaterial is this label's own instance.
+            tmp.fontSize = costLabelFontSize;
+            tmp.color = Color.white;
+            tmp.outlineWidth = 0.3f;
+            tmp.outlineColor = Color.black;
+            tmp.fontMaterial.SetFloat(ShaderUtilities.ID_FaceDilate, 0f);
+            if (!city) continue;
+
+            switch (cityLabelStyle)
+            {
+                case CityLabelStyle.LargerFont:
+                    tmp.fontSize = costLabelFontSize * 1.4f;
+                    break;
+                case CityLabelStyle.BlackWithWhiteOutline:
+                    tmp.color = Color.black;
+                    tmp.outlineColor = Color.white;
+                    tmp.outlineWidth = 0.2f;
+                    tmp.fontMaterial.SetFloat(ShaderUtilities.ID_FaceDilate, 0.35f);
+                    break;
+                case CityLabelStyle.WhiteHeavierOutline:
+                    tmp.outlineWidth = 0.45f;
+                    tmp.fontMaterial.SetFloat(ShaderUtilities.ID_FaceDilate, 0.4f);
+                    break;
+            }
+        }
     }
 
     private void ClearValueLabels()
@@ -633,6 +782,7 @@ public class GridManager : MonoBehaviour
         for (int i = spawnedLabels.Count - 1; i >= 0; i--)
             if (spawnedLabels[i]) Destroy(spawnedLabels[i].gameObject);
         spawnedLabels.Clear();
+        _labelByCell.Clear();
     }
 
     // Hand-places the Grid root per loaded SIZE (width x height), NOT level number.
@@ -736,15 +886,24 @@ public class GridManager : MonoBehaviour
         bfImg.sprite = popupButterflySprite;
         bfImg.preserveAspect = true;
 
-        // Close button — outside top-right corner of board
+        // Close button — on the top-right corner of the board as drawn. The board image keeps its
+        // aspect, so the visible sprite is narrower than its rect; place from the visible size.
+        Vector2 boardSize = boardRect.sizeDelta;
+        Vector2 visible = boardSize;
+        if (popupBoardSprite != null && popupBoardSprite.rect.height > 0f)
+        {
+            float spriteAspect = popupBoardSprite.rect.width / popupBoardSprite.rect.height;
+            if (boardSize.x / boardSize.y > spriteAspect) visible.x = boardSize.y * spriteAspect;
+            else visible.y = boardSize.x / spriteAspect;
+        }
         var closeGO = new GameObject("CloseButton");
         closeGO.transform.SetParent(boardGO.transform, false);
         var closeRect = closeGO.AddComponent<RectTransform>();
-        closeRect.anchorMin = new Vector2(1f, 1f);
-        closeRect.anchorMax = new Vector2(1f, 1f);
+        closeRect.anchorMin = new Vector2(0.5f, 0.5f);
+        closeRect.anchorMax = new Vector2(0.5f, 0.5f);
         closeRect.pivot = new Vector2(0.5f, 0.5f);
         closeRect.sizeDelta = new Vector2(55f, 55f);
-        closeRect.anchoredPosition = new Vector2(494.049988f, 225.849991f);
+        closeRect.anchoredPosition = new Vector2(visible.x * 0.5f - 22f, visible.y * 0.5f - 22f);
         var closeImg = closeGO.AddComponent<Image>();
         closeImg.sprite = popupCloseSprite;
         closeImg.preserveAspect = true;
@@ -788,8 +947,8 @@ public class GridManager : MonoBehaviour
         rtRect.anchorMin = new Vector2(0.5f, 0.5f);
         rtRect.anchorMax = new Vector2(0.5f, 0.5f);
         rtRect.pivot = new Vector2(0.5f, 0.5f);
-        rtRect.sizeDelta = new Vector2(260f, 70f);
-        rtRect.anchoredPosition = new Vector2(0f, 30f);
+        rtRect.sizeDelta = new Vector2(280f, 60f);
+        rtRect.anchoredPosition = new Vector2(0f, 45f);
         _resultText = resultGO.AddComponent<TextMeshProUGUI>();
         _resultText.text = "";
         _resultText.fontSize = 25;
@@ -803,8 +962,8 @@ public class GridManager : MonoBehaviour
         stRect.anchorMin = new Vector2(0.5f, 0.5f);
         stRect.anchorMax = new Vector2(0.5f, 0.5f);
         stRect.pivot = new Vector2(0.5f, 0.5f);
-        stRect.sizeDelta = new Vector2(260f, 90f);
-        stRect.anchoredPosition = new Vector2(0f, -44.9f);
+        stRect.sizeDelta = new Vector2(300f, 130f);
+        stRect.anchoredPosition = new Vector2(0f, -55f);
         _scoreText = scoreGO.AddComponent<TextMeshProUGUI>();
         _scoreText.text = "";
         _scoreText.fontSize = 28;
@@ -858,48 +1017,227 @@ public class GridManager : MonoBehaviour
         if (_submitPopup != null) _submitPopup.SetActive(false);
         if (_currentDef == null || tilesManager == null) return;
 
-        // Restore all terrain first, so purchased-blue tiles don't multiply the highlight tints.
+        // Restore all terrain untinted; the three states are drawn as outlines over it, so each
+        // reads the same on every land type. Habitat is left as plain blue: it is marked optimal
+        // in every landscape, so highlighting it would be noise.
         PaintTiles(_currentDef);
+        ClearCellMarks();
 
         int correct = 0, wrong = 0, missed = 0;
         foreach (var kv in tilesManager.tiles)
         {
             var tile = kv.Value;
-            Debug.Log($"[BestCorridor tile] pos=({tile.LocalPlace.x},{tile.LocalPlace.y}) Purchased={tile.Purchased}");
+            tile.TilemapMember.SetTileFlags(tile.LocalPlace, TileFlags.None);
+            tile.TilemapMember.SetColor(tile.LocalPlace, Color.white);
+
             int idx = tile.LocalPlace.y * _currentDef.width + tile.LocalPlace.x;
-            bool isOptimal = _currentDef.optimalData != null
-                             && idx >= 0 && idx < _currentDef.optimalData.Count
-                             && _currentDef.optimalData[idx] == 1;
+            if (idx < 0 || idx >= _currentDef.CellCount) continue;
+            if (_currentDef.tileTypes[idx].Trim().ToLower() == "habitat") continue;
+            bool isOptimal = idx < _currentDef.optimalData.Count && _currentDef.optimalData[idx] == 1;
             bool isSelected = tile.Purchased;
 
-            if (isOptimal || isSelected)
-            {
-                tile.TilemapMember.SetTileFlags(tile.LocalPlace, TileFlags.None);
-
-                if (isOptimal && isSelected)
-                {
-                    tile.TilemapMember.SetColor(tile.LocalPlace, new Color(0.6f, 0f, 1f, 1f));
-                    Debug.Log($"[Purple] tile at LocalPlace=({tile.LocalPlace.x},{tile.LocalPlace.y}) Purchased={tile.Purchased} isOptimal={isOptimal}");
-                    correct++;
-                }
-                else if (isOptimal && !isSelected)
-                {
-                    if (goldTile != null) tile.TilemapMember.SetTile(tile.LocalPlace, goldTile);
-                    missed++;
-                }
-                else
-                {
-                    tile.TilemapMember.SetColor(tile.LocalPlace, new Color(1f, 0f, 0.15f, 1f));
-                    wrong++;
-                }
-            }
-            else
-            {
-                tile.TilemapMember.SetTileFlags(tile.LocalPlace, TileFlags.None);
-                tile.TilemapMember.SetColor(tile.LocalPlace, Color.white);
-            }
+            if (isOptimal && isSelected) { SetCellMark(tile.LocalPlace, CellMark.Overlap); correct++; }
+            else if (isOptimal) { SetCellMark(tile.LocalPlace, CellMark.OptimalOnly); missed++; }
+            else if (isSelected) { SetCellMark(tile.LocalPlace, CellMark.PlayerOnly); wrong++; }
         }
+        foreach (var go in _hintMarks) if (go) go.SetActive(false);
+        ShowRevealLegend(true);
+        _revealShown = true;
         Debug.Log($"[BestCorridor] Correct: {correct}, Wrong: {wrong}, Missed: {missed}");
+    }
+
+    // Leaves the reveal (the player changed the corridor afterwards): back to the play view.
+    private void EndReveal()
+    {
+        _revealShown = false;
+        ShowRevealLegend(false);
+        ClearCellMarks();
+        PaintTiles(_currentDef);
+        foreach (var go in _hintMarks) if (go) go.SetActive(true);
+        if (tilesManager == null) return;
+        foreach (var tile in tilesManager.tiles.Values)
+        {
+            tile.TilemapMember.SetTileFlags(tile.LocalPlace, TileFlags.None);
+            tile.TilemapMember.SetColor(tile.LocalPlace, Color.white);
+            if (tile.Purchased && !tile.Locked) SetCellMark(tile.LocalPlace, CellMark.Purchased);
+        }
+    }
+
+    // ---- purchased treatment (TileFunctions calls this on buy/sell) ----
+    public void SetPurchasedVisual(WorldTile tile, bool purchased)
+    {
+        RestoreTileVisual(tile);
+        tile.TilemapMember.SetColor(tile.LocalPlace, Color.white);
+        if (purchased) SetCellMark(tile.LocalPlace, CellMark.Purchased);
+        else RemoveCellMark(tile.LocalPlace);
+    }
+
+    // ---- cell marks: a hex ring drawn over the terrain ----
+    private void SetCellMark(Vector3Int cell, CellMark mark)
+    {
+        EnsureRingSprites();
+        if (!_cellMarks.TryGetValue(cell, out var sr) || sr == null)
+        {
+            var go = new GameObject($"CellMark_{cell.x}_{cell.y}");
+            go.transform.SetParent(tilemap.transform, false);
+            go.transform.localPosition = tilemap.GetCellCenterLocal(cell) + new Vector3(0f, 0f, -0.01f);
+            sr = go.AddComponent<SpriteRenderer>();
+            var tr = tilemap.GetComponent<TilemapRenderer>();
+            if (tr != null) { sr.sortingLayerID = tr.sortingLayerID; sr.sortingOrder = tr.sortingOrder + 1; }
+            _cellMarks[cell] = sr;
+        }
+        sr.sprite = mark == CellMark.OptimalOnly ? _dashedRing : _solidRing;
+        sr.color = mark switch
+        {
+            CellMark.Overlap => MarkGold,
+            CellMark.PlayerOnly => MarkRed,
+            _ => MarkWhite,
+        };
+    }
+
+    private void RemoveCellMark(Vector3Int cell)
+    {
+        if (_cellMarks.TryGetValue(cell, out var sr) && sr != null) Destroy(sr.gameObject);
+        _cellMarks.Remove(cell);
+    }
+
+    private void ClearCellMarks()
+    {
+        foreach (var sr in _cellMarks.Values) if (sr != null) Destroy(sr.gameObject);
+        _cellMarks.Clear();
+    }
+
+    // Everything drawn on the board for one round: marks, hint marks, reveal legend, submit state.
+    private void ClearBoardMarks()
+    {
+        ClearCellMarks();
+        foreach (var go in _hintMarks) if (go) Destroy(go);
+        _hintMarks.Clear();
+        _revealShown = false;
+        _lastSubmitDisconnected = false;
+        ShowRevealLegend(false);
+    }
+
+    // Builds the ring sprites once, sized to the terrain tile sprite so the ring sits on the hex
+    // edge. Generated in code: no new asset and no shader lookup (SpriteRenderer default material).
+    private void EnsureRingSprites()
+    {
+        if (_solidRing != null) return;
+        Vector2 size = new Vector2(tilemap.cellSize.x, tilemap.cellSize.x * 1.1547f);
+        foreach (var kv in _tileTypeMap)
+            if (kv.Value is Tile t && t.sprite != null) { size = t.sprite.bounds.size; break; }
+        _ringSpriteSize = size;
+        _solidRing = BuildRingSprite(size, false);
+        _dashedRing = BuildRingSprite(size, true);
+    }
+
+    private static Sprite BuildRingSprite(Vector2 size, bool dashed)
+    {
+        const int texW = 256;
+        int texH = Mathf.Max(1, Mathf.RoundToInt(texW * size.y / size.x));
+        var tex = new Texture2D(texW, texH, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Bilinear };
+        float w = texW, h = texH, cx = w * 0.5f, cy = h * 0.5f;
+
+        // Pointy-top hexagon filling the sprite rect.
+        var v = new Vector2[]
+        {
+            new(cx, h), new(w, cy + h * 0.25f), new(w, cy - h * 0.25f),
+            new(cx, 0f), new(0f, cy - h * 0.25f), new(0f, cy + h * 0.25f),
+        };
+        float inset = w * 0.02f;            // keep clear of the neighbour's edge
+        float rim = w * 0.022f;             // dark rim on each side of the colour band
+        float band = w * 0.075f;            // the colour band itself
+        var px = new Color32[texW * texH];
+        for (int y = 0; y < texH; y++)
+            for (int x = 0; x < texW; x++)
+            {
+                var p = new Vector2(x + 0.5f, y + 0.5f);
+                float d = float.MaxValue;   // distance to the nearest edge, positive inside
+                for (int i = 0; i < 6; i++)
+                {
+                    Vector2 a = v[i], b = v[(i + 1) % 6], e = b - a;
+                    Vector2 n = new Vector2(e.y, -e.x).normalized;   // inward normal (clockwise order)
+                    d = Mathf.Min(d, Vector2.Dot(p - a, n));
+                }
+                float t = d - inset;
+                float outer = Mathf.Clamp01(t + 0.5f) * Mathf.Clamp01(rim * 2f + band - t + 0.5f);
+                bool core = t > rim && t < rim + band;
+                if (dashed)
+                {
+                    float ang = Mathf.Atan2(p.y - cy, p.x - cx);
+                    if (((int)Mathf.Floor((ang + Mathf.PI) / (2f * Mathf.PI) * 24f)) % 2 == 1) outer = 0f;
+                }
+                byte a8 = (byte)Mathf.RoundToInt(outer * 255f);
+                px[y * texW + x] = core ? new Color32(255, 255, 255, a8) : new Color32(20, 20, 20, a8);
+            }
+        tex.SetPixels32(px);
+        tex.Apply();
+        return Sprite.Create(tex, new Rect(0, 0, texW, texH), new Vector2(0.5f, 0.5f), texW / size.x);
+    }
+
+    // ---- reveal legend: a strip under the board, inside Stage, stretch anchors only ----
+    private void ShowRevealLegend(bool show)
+    {
+        if (!show) { if (_revealLegend != null) _revealLegend.SetActive(false); return; }
+        if (_revealLegend == null) _revealLegend = BuildRevealLegend();
+        if (_revealLegend != null) _revealLegend.SetActive(true);
+    }
+
+    private GameObject BuildRevealLegend()
+    {
+        RectTransform stage = null;
+        foreach (var rt in FindObjectsOfType<RectTransform>(true))
+            // The HUD's Stage sits directly under the scene's root "Canvas"; overlay prefabs
+            // (MenuOverlay) carry their own Stage under their own canvas.
+            if (rt.name == "Stage" && rt.parent != null && rt.parent.name == "Canvas" && rt.parent.parent == null) { stage = rt; break; }
+        if (stage == null) { Debug.LogWarning("[Reveal] No Stage found; legend not shown."); return null; }
+        EnsureRingSprites();
+
+        var panel = NewStretch("RevealLegend", stage, new Vector2(0.27f, 0.088f), new Vector2(0.74f, 0.128f));
+        var bg = panel.gameObject.AddComponent<Image>();
+        bg.color = new Color(0.12f, 0.08f, 0.04f, 0.82f);
+        bg.raycastTarget = false;
+
+        var entries = new (string text, Sprite sprite, Color color)[]
+        {
+            ("Your pick, in the best corridor", _solidRing, MarkGold),
+            ("Your pick, not in the best corridor", _solidRing, MarkRed),
+            ("Best corridor, you missed it", _dashedRing, MarkWhite),
+        };
+        for (int i = 0; i < entries.Length; i++)
+        {
+            float x0 = i / 3f, x1 = (i + 1) / 3f;
+            var sw = NewStretch($"Swatch{i}", panel, new Vector2(x0 + 0.01f, 0.08f), new Vector2(x0 + 0.05f, 0.92f));
+            var img = sw.gameObject.AddComponent<Image>();
+            img.sprite = entries[i].sprite;
+            img.color = entries[i].color;
+            img.preserveAspect = true;
+            img.raycastTarget = false;
+
+            var lt = NewStretch($"Label{i}", panel, new Vector2(x0 + 0.055f, 0f), new Vector2(x1 - 0.005f, 1f));
+            var tmp = lt.gameObject.AddComponent<TextMeshProUGUI>();
+            if (levelLabel != null) tmp.font = levelLabel.font;
+            tmp.text = entries[i].text;
+            tmp.color = Color.white;
+            tmp.enableAutoSizing = true;
+            tmp.fontSizeMin = 10f;
+            tmp.fontSizeMax = 22f;
+            tmp.alignment = TextAlignmentOptions.MidlineLeft;
+            tmp.raycastTarget = false;
+        }
+        return panel.gameObject;
+    }
+
+    private static RectTransform NewStretch(string name, Transform parent, Vector2 min, Vector2 max)
+    {
+        var go = new GameObject(name, typeof(RectTransform));
+        go.transform.SetParent(parent, false);
+        var rt = (RectTransform)go.transform;
+        rt.anchorMin = min;
+        rt.anchorMax = max;
+        rt.offsetMin = Vector2.zero;
+        rt.offsetMax = Vector2.zero;
+        return rt;
     }
 
     private void OnHallOfFameClicked()

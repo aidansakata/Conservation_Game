@@ -56,21 +56,10 @@ public class TileFunctions : MonoBehaviour
     {
         if (GameTiles.instance == null) return;
 
-        if (scoreText != null) scoreText.text = GameTiles.instance.score.ToString();
+        // GridManager owns what the sidebar shows (0 after a submit that did not connect).
+        int shown = GridManager.instance != null ? GridManager.instance.DisplayedScore : GameTiles.instance.score;
+        if (scoreText != null) scoreText.text = shown.ToString();
         if (budgetText != null) budgetText.text = GameTiles.instance.budget.ToString();
-
-        // FORCE COLOR UPDATE LOOP
-        // We add the Flag Unlock here to ensure existing tiles get unlocked if missed
-        foreach (var kv in GameTiles.instance.tiles)
-        {
-            var t = kv.Value;
-            if (t.Purchased && !t.Locked)
-            {
-                // CRITICAL FIX: Unlock the tile so we can color it
-                t.TilemapMember.SetTileFlags(t.LocalPlace, TileFlags.None);
-                t.TilemapMember.SetColor(t.LocalPlace, Color.magenta);
-            }
-        }
 
         if (Tilemap == null) return;
 
@@ -101,9 +90,6 @@ public class TileFunctions : MonoBehaviour
         {
             if (tile.Cost <= GameTiles.instance.budget)
             {
-                // Visuals: paint the purchased cell as the habitat tile
-                var habitatTile = GridManager.instance != null ? GridManager.instance.GetTypeTile("habitat") : null;
-                if (habitatTile != null) tile.TilemapMember.SetTile(tile.LocalPlace, habitatTile);
                 tile.Purchased = true;
 
                 // Math: the score is the plain sum of utilities over purchased cells (no adjacency
@@ -118,6 +104,13 @@ public class TileFunctions : MonoBehaviour
                 GameTiles.instance.boughtTiles[tile.LocalPlace] = tile;
 
                 Debug.Log($"Bought {tile.LocalPlace}. Score +{tileValue}. Budget remaining: {GameTiles.instance.budget}");
+
+                // Visuals: keep the terrain and mark the cell as purchased.
+                if (GridManager.instance != null)
+                {
+                    GridManager.instance.OnCorridorChanged();
+                    GridManager.instance.SetPurchasedVisual(tile, true);
+                }
             }
             else
             {
@@ -129,8 +122,6 @@ public class TileFunctions : MonoBehaviour
         // CASE 2: SELL
         else
         {
-            // Visuals: restore the original terrain tile
-            if (GridManager.instance != null) GridManager.instance.RestoreTileVisual(tile);
             tile.Purchased = false;
 
             // Math
@@ -140,6 +131,13 @@ public class TileFunctions : MonoBehaviour
             GameTiles.instance.boughtTiles.Remove(tile.LocalPlace);
 
             Debug.Log($"Sold {tile.LocalPlace}. Score -{tile.lastTotal}. Budget restored.");
+
+            // Visuals: restore the original terrain tile, unmarked.
+            if (GridManager.instance != null)
+            {
+                GridManager.instance.OnCorridorChanged();
+                GridManager.instance.SetPurchasedVisual(tile, false);
+            }
         }
     }
 

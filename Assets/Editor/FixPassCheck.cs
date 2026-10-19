@@ -96,10 +96,60 @@ public static class FixPassCheck
     [Serializable] class ReplayEntry { public string id; public string json; }
     [Serializable] class ReplayBundle { public List<ReplayEntry> entries; }
 
+    [MenuItem("Tools/FixPass/F-3..F-6 Visual evidence")] public static void RunVis() => Arm("VIS");
+
     static void Arm(string run)
     {
         SessionState.SetString(RUN, run);
+        SessionState.SetInt("FixPassCheck.origSize", GetGameViewIndex());
         if (!Application.isPlaying) EditorApplication.EnterPlaymode();
+    }
+
+    // ---------------- Game view sizing (reflection; restored when the run ends) ----------------
+    static Type GVS => typeof(Editor).Assembly.GetType("UnityEditor.GameViewSizes");
+    static Type GV => typeof(Editor).Assembly.GetType("UnityEditor.GameView");
+    const BindingFlags ANY = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+    static object GroupObj()
+    {
+        var inst = typeof(ScriptableSingleton<>).MakeGenericType(GVS).GetProperty("instance").GetValue(null);
+        return GVS.GetProperty("currentGroup", ANY).GetValue(inst);
+    }
+    static EditorWindow GameView() => EditorWindow.GetWindow(GV, false, null, false);
+    static int GetGameViewIndex() => (int)GV.GetProperty("selectedSizeIndex", ANY).GetValue(GameView());
+    static void SetGameViewIndex(int i)
+    {
+        if (i < 0) return;
+        var gv = GameView();
+        GV.GetProperty("selectedSizeIndex", ANY).SetValue(gv, i);
+        gv.Repaint();
+    }
+    static void SetFixedSize(int w, int h)
+    {
+        var g = GroupObj(); var gt = g.GetType();
+        int total = (int)gt.GetMethod("GetTotalCount").Invoke(g, null);
+        string label = $"FixPass {w}x{h}";
+        for (int i = 0; i < total; i++)
+        {
+            var s = gt.GetMethod("GetGameViewSize").Invoke(g, new object[] { i });
+            if ((string)s.GetType().GetProperty("baseText").GetValue(s) == label) { SetGameViewIndex(i); return; }
+        }
+        var sizeT = typeof(Editor).Assembly.GetType("UnityEditor.GameViewSize");
+        var typeT = typeof(Editor).Assembly.GetType("UnityEditor.GameViewSizeType");
+        var size = sizeT.GetConstructor(new[] { typeT, typeof(int), typeof(int), typeof(string) })
+                        .Invoke(new object[] { Enum.ToObject(typeT, 1), w, h, label });
+        gt.GetMethod("AddCustomSize").Invoke(g, new[] { size });
+        SetGameViewIndex(total);
+    }
+    static void RemoveAddedSizes()
+    {
+        var g = GroupObj(); var gt = g.GetType();
+        int total = (int)gt.GetMethod("GetTotalCount").Invoke(g, null);
+        for (int i = total - 1; i >= 0; i--)
+        {
+            var s = gt.GetMethod("GetGameViewSize").Invoke(g, new object[] { i });
+            if (((string)s.GetType().GetProperty("baseText").GetValue(s)).StartsWith("FixPass "))
+                gt.GetMethod("RemoveCustomSize").Invoke(g, new object[] { i });
+        }
     }
 
     static void W(string s) { Log.AppendLine(s); File.WriteAllText(LOG, Log.ToString()); }
@@ -150,7 +200,12 @@ public static class FixPassCheck
         foreach (var c in Issues.Distinct()) W(c);
         W("DONE " + why);
         EditorApplication.ExitPlaymode();
-        EditorApplication.delayCall += () => File.AppendAllText(LOG, "FINISHED\n");
+        EditorApplication.delayCall += () =>
+        {
+            try { SetGameViewIndex(SessionState.GetInt("FixPassCheck.origSize", -1)); RemoveAddedSizes(); }
+            catch (Exception ex) { File.AppendAllText(LOG, "GameView restore failed: " + ex.Message + "\n"); }
+            File.AppendAllText(LOG, "GameView size restored\nFINISHED\n");
+        };
     }
 
     static IEnumerator Main(string run)
@@ -171,7 +226,173 @@ public static class FixPassCheck
             case "F1": yield return F1(); break;
             case "F2": yield return F2(); break;
             case "F7": yield return F7(); break;
+            case "VIS": yield return Vis(); break;
         }
+    }
+
+    // ---------------- F-3 .. F-6 visual evidence ----------------
+    static Vector2 CellScreen(Vector3Int c)
+    {
+        var sp = Camera.main.WorldToScreenPoint(GameTiles.instance.Tilemap.GetCellCenterWorld(c));
+        return new Vector2(sp.x, Screen.height - sp.y);
+    }
+
+    // 1:1 crop (origin top-left) of a capture.
+    static void Crop(string src, string dst, int x, int y, int w, int h)
+    {
+        var tex = new Texture2D(2, 2);
+        tex.LoadImage(File.ReadAllBytes(ShotDir + src + ".png"));
+        x = Mathf.Clamp(x, 0, tex.width - 1); y = Mathf.Clamp(y, 0, tex.height - 1);
+        w = Mathf.Min(w, tex.width - x); h = Mathf.Min(h, tex.height - y);
+        var o = new Texture2D(w, h, TextureFormat.RGB24, false);
+        o.SetPixels(tex.GetPixels(x, tex.height - y - h, w, h));
+        o.Apply();
+        File.WriteAllBytes(ShotDir + dst + ".png", o.EncodeToPNG());
+        W($"CROP {ShotDir}{dst}.png  1:1 rect=({x},{y},{w},{h}) from {src}.png");
+    }
+
+    static void SetField(string name, object value)
+    {
+        var gm = GridManager.instance;
+        var f = typeof(GridManager).GetField(name, NP);
+        f.SetValue(gm, Enum.ToObject(f.FieldType, value));
+    }
+    static void CallPrivate(string name) => typeof(GridManager).GetMethod(name, NP).Invoke(GridManager.instance, null);
+
+    static IEnumerator Vis()
+    {
+        SetFixedSize(1920, 1080);
+        yield return 1.5f;
+        W($"Screen {Screen.width}x{Screen.height}");
+
+        // ---- F-6b: level list ----
+        SceneManager.LoadScene("LevelSelect");
+        yield return 2.5f;
+        var lvlButtons = UnityEngine.Object.FindObjectsOfType<Button>(true).Where(b => b.name.StartsWith("Level ")).OrderBy(b => b.name.Length).ThenBy(b => b.name);
+        W("F6b buttons: " + string.Join(" ", lvlButtons.Select(b => $"{b.name}={(b.gameObject.activeInHierarchy ? "shown" : "hidden")}")));
+        yield return Shot("F6b-levelselect");
+
+        // ---- F-4a / F-4d: habitat label, purchased treatment ----
+        yield return LoadBoard("level-1_landscape_1");
+        yield return Shot("F4a-level1-fresh-board");
+        var hab = new Vector3Int(0, 0, 0); var hs = CellScreen(hab);
+        Crop("F4a-level1-fresh-board", "F4a-habitat-closeup-1to1", (int)hs.x - 160, (int)hs.y - 120, 320, 240);
+        var refused = new List<string>();
+        var corridor = OptimalCorridor();
+        for (int i = 0; i < 5; i++) Buy(corridor[i], refused);
+        yield return 0.5f;
+        yield return Shot("F4d-purchased-treatment-level1");
+
+        // ---- F-5: failed submit then connected submit, same scene ----
+        GridManager.instance.OnSubmitClicked();
+        yield return 0.5f;
+        W($"F5 failed submit: result='{PopupResult()}' score='{PopupScore()}' fontMax={Priv<TextMeshProUGUI>(GridManager.instance, "_scoreText").fontSizeMax} sidebar='{HudScore()}'");
+        yield return Shot("F5-failed-submit-popup");
+        var close = UnityEngine.Object.FindObjectsOfType<Button>(true).First(b => b.name == "CloseButton");
+        var cr = (RectTransform)close.transform; var cc = new Vector3[4]; cr.GetWorldCorners(cc);
+        W($"F5a close button screen rect ({cc[0].x:0},{Screen.height - cc[2].y:0})-({cc[2].x:0},{Screen.height - cc[0].y:0}) within 1920x1080: {cc[0].x >= 0 && cc[2].x <= Screen.width && cc[0].y >= 0 && cc[2].y <= Screen.height}");
+        Crop("F5-failed-submit-popup", "F5a-close-button-corner-1to1", (int)cc[2].x - 300, (int)(Screen.height - cc[2].y) - 60, 400, 220);
+        close.onClick.Invoke();
+        yield return 0.4f;
+        W($"F5 after close: popup active={Priv<GameObject>(GridManager.instance, "_submitPopup").activeSelf} sidebar='{HudScore()}'");
+        yield return Shot("F5b-sidebar-after-failed-submit");
+        for (int i = 5; i < corridor.Count; i++) Buy(corridor[i], refused);
+        yield return 0.4f;
+        W($"F5 corridor completed: sidebar='{HudScore()}'");
+        GridManager.instance.OnSubmitClicked();
+        yield return 0.5f;
+        W($"F5 connected submit: result='{PopupResult()}' score='{PopupScore()}' fontMax={Priv<TextMeshProUGUI>(GridManager.instance, "_scoreText").fontSizeMax} sidebar='{HudScore()}'");
+        yield return Shot("F5-connected-submit-popup");
+
+        // ---- F-3: reveal on level-7_landscape_12 (city, farmland, forest, grassland in the corridor) ----
+        yield return LoadBoard("level-7_landscape_12");
+        var d = Def; var all = OptimalCorridor();
+        // Miss one optimal cell of each of grassland, farmland and forest; pick wrong cells of
+        // grassland, farmland and city. Wrong picks must not exceed the patches the misses free up.
+        var missed = new List<Vector3Int>();
+        foreach (var t in new[] { "grassland", "farmland", "forest" })
+        {
+            var cands = all.Where(p => TypeAt(p) == t).ToList();
+            if (cands.Count > 0) missed.Add(cands[cands.Count - 1]);
+        }
+        var hg = new HexagonGrid(d.width);
+        var wrong = new List<Vector3Int>();
+        foreach (var t in new[] { "grassland", "farmland", "city" })
+        {
+            for (int i = 0; i < d.CellCount; i++)
+            {
+                var c = new Vector3Int(i % d.width, i / d.width, 0);
+                if (d.optimalData[i] == 1 || TypeAt(c) != t || wrong.Contains(c)) continue;
+                if (!hg.GetValidNeighbors(c.x, c.y).Any(n => all.Contains(new Vector3Int(n.col, n.row, 0)))) continue;
+                wrong.Add(c); break;
+            }
+        }
+        foreach (var p in all) if (!missed.Contains(p)) Buy(p, refused);
+        foreach (var p in wrong) Buy(p, refused);
+        yield return 0.4f;
+        string Types(IEnumerable<Vector3Int> cs) => string.Join(",", cs.Select(TypeAt).Distinct().OrderBy(s => s));
+        var overlap = all.Where(p => !missed.Contains(p)).ToList();
+        W($"F3 level-7_landscape_12  overlap types=[{Types(overlap)}]  missed={string.Join(" ", missed.Select(p => $"({p.x},{p.y}){TypeAt(p)}"))}  wrong={string.Join(" ", wrong.Select(p => $"({p.x},{p.y}){TypeAt(p)}"))}" +
+          (refused.Count > 0 ? "  REFUSED " + string.Join(", ", refused) : ""));
+        GridManager.instance.OnSubmitClicked();
+        yield return 0.5f;
+        W($"F3 submit: result='{PopupResult()}' score='{PopupScore()}'");
+        yield return Shot("F3-submit-popup-level7");
+        UnityEngine.Object.FindObjectsOfType<Button>(true).First(b => b.name == "BestCorridorBtn").onClick.Invoke();
+        yield return 0.8f;
+        yield return Shot("F3-reveal-level7-landscape12");
+        foreach (var (p, tag) in missed.Select(p => (p, "missed")).Concat(wrong.Select(p => (p, "wrong"))).Concat(overlap.Where(p => TypeAt(p) == "grassland" || TypeAt(p) == "farmland").Take(2).Select(p => (p, "overlap"))))
+        {
+            var s = CellScreen(p);
+            Crop("F3-reveal-level7-landscape12", $"F3-{tag}-{TypeAt(p)}-{p.x}-{p.y}-1to1", (int)s.x - 90, (int)s.y - 90, 180, 180);
+        }
+
+        // ---- F-4b: city number variants on 12x12 ----
+        yield return LoadBoard("level-9_landscape_8");
+        var city = new Vector3Int(3, 2, 0); var cs0 = CellScreen(city);
+        foreach (var (style, tag) in new[] { (0, "current"), (1, "i-larger-font"), (2, "ii-black-white-outline"), (3, "iii-heavier-black-outline") })
+        {
+            SetField("cityLabelStyle", style);
+            CallPrivate("ApplyLabelStyles");
+            yield return 0.4f;
+            yield return Shot($"F4b-city-{tag}-level9");
+            Crop($"F4b-city-{tag}-level9", $"F4b-city-{tag}-1to1", (int)cs0.x - 200, (int)cs0.y - 140, 400, 280);
+        }
+        SetField("cityLabelStyle", 0);
+
+        // ---- F-4c: hint mark variants ----
+        foreach (var (style, tag) in new[] { (0, "gold-asterisk"), (1, "gold-text") })
+        {
+            yield return LoadBoard("level-1_landscape_1");
+            SetField("hintMarkStyle", style);
+            GridManager.instance.OnHintClicked(); GridManager.instance.OnHintClicked();
+            yield return 0.4f;
+            var hints = Priv<HashSet<(int col, int row)>>(GridManager.instance, "_revealedHints").Select(h => new Vector3Int(h.col, h.row, 0)).ToList();
+            yield return Shot($"F4c-hint-{tag}-during-label");
+            yield return 3.6f;
+            yield return Shot($"F4c-hint-{tag}-after-label");
+            foreach (var h in hints)
+            {
+                var s = CellScreen(h);
+                Crop($"F4c-hint-{tag}-after-label", $"F4c-hint-{tag}-{h.x}-{h.y}-1to1", (int)s.x - 120, (int)s.y - 100, 240, 200);
+            }
+            W($"F4c {tag}: hinted {string.Join(" ", hints.Select(h => $"({h.x},{h.y}){TypeAt(h)}"))}");
+        }
+        SetField("hintMarkStyle", 0);
+
+        // ---- F-6a: aspect check ----
+        foreach (var (w, h, tag) in new[] { (1440, 1080, "4x3"), (1280, 720, "1280x720"), (2560, 1080, "21x9"), (1920, 1080, "16x9") })
+        {
+            SetFixedSize(w, h);
+            yield return 1.0f;
+            foreach (var id in new[] { "level-1_landscape_1", "level-5_landscape_1", "level-9_landscape_8" })
+            {
+                yield return LoadBoard(id);
+                yield return Shot($"F6a-{tag}-{id}");
+            }
+        }
+        SetFixedSize(1920, 1080);
+        yield return 0.5f;
     }
 
     // ---------------- helpers ----------------
