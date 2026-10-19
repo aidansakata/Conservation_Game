@@ -1,5 +1,7 @@
+using System.Collections;
 using UnityEngine;
 using UnityEngine.SceneManagement;
+using UnityEngine.UI;
 
 public class LevelSelectController : MonoBehaviour
 {
@@ -8,6 +10,31 @@ public class LevelSelectController : MonoBehaviour
 
     [Tooltip("Optional: default level id if buttons don’t pass one")]
     public string defaultLevelId = null;
+
+    // Hide level buttons the catalog has no landscapes for. Without this, a button past the
+    // catalog's last level is clamped by GridManager and silently loads the last level's board.
+    IEnumerator Start()
+    {
+        var cfg = Resources.Load<ApiConfig>("ApiConfig");
+        string baseUrl = (cfg != null && !string.IsNullOrEmpty(cfg.baseApiUrl))
+            ? cfg.baseApiUrl.Trim().TrimEnd('/')
+            : "http://127.0.0.1:4000";
+
+        bool ready = false;
+        yield return CatalogService.EnsureLoaded(baseUrl, () => ready = true,
+            err => Debug.LogWarning($"[LevelSelect] Catalog unavailable ({err}); level buttons left as authored."));
+        if (!ready) yield break;
+
+        foreach (var b in FindObjectsOfType<Button>(true))
+        {
+            if (!b.name.StartsWith("Level ") || !int.TryParse(b.name.Substring(6), out int n)) continue;
+            if (n > CatalogService.MaxLevel)
+            {
+                b.gameObject.SetActive(false);
+                Debug.Log($"[LevelSelect] Hid '{b.name}': catalog holds levels {CatalogService.MinLevel}-{CatalogService.MaxLevel}.");
+            }
+        }
+    }
 
     // --- USE THIS FUNCTION FOR YOUR LEVEL 1 BUTTON ---
     public void SelectLevel(int n)

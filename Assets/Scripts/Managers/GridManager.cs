@@ -96,6 +96,8 @@ public class GridManager : MonoBehaviour
     private bool _revealShown;
     private GameObject _revealLegend;
     private bool _lastSubmitDisconnected;
+    private GridSizePreset _activePreset;
+    private Vector2Int _presetScreen;
 
     void Awake()
     {
@@ -804,14 +806,45 @@ public class GridManager : MonoBehaviour
         {
             if (preset != null && preset.width == width && preset.height == height)
             {
-                gridRoot.localScale = preset.gridScale;
-                gridRoot.localPosition = preset.gridPosition;
-                Debug.Log($"[GridPreset] Applied {width}x{height}: scale={preset.gridScale}, pos={preset.gridPosition}.");
+                _activePreset = preset;
+                PlaceGridForScreen();
+                Debug.Log($"[GridPreset] Applied {width}x{height}: scale={gridRoot.localScale}, pos={gridRoot.localPosition} (authored scale={preset.gridScale}, pos={preset.gridPosition}).");
                 return;
             }
         }
 
+        _activePreset = null;
         Debug.LogWarning($"[GridPreset] No preset for size {width}x{height}; leaving Grid transform unchanged.");
+    }
+
+    // The presets are authored for 16:9. Stage letterboxes the HUD to 16:9 inside narrower
+    // screens (FitInParent), but the camera keeps a fixed orthographic size, so the board kept
+    // its full-height size while the HUD shrank around it. Scale the authored placement about
+    // the camera centre by the same factor Stage shrinks by, so the board stays registered to
+    // the HUD. Wider-than-16:9 screens need no change (Stage keeps full height).
+    private void PlaceGridForScreen()
+    {
+        if (_activePreset == null || tilemap == null || tilemap.transform.parent == null) return;
+        Transform gridRoot = tilemap.transform.parent;
+        var cam = Camera.main;
+        float aspect = Screen.height > 0 ? (float)Screen.width / Screen.height : 16f / 9f;
+        float s = Mathf.Min(1f, aspect / (16f / 9f));
+
+        Vector3 p = _activePreset.gridPosition;
+        if (cam != null)
+        {
+            Vector3 c = cam.transform.position;
+            p = new Vector3(c.x + (p.x - c.x) * s, c.y + (p.y - c.y) * s, p.z);
+        }
+        gridRoot.localScale = _activePreset.gridScale * s;
+        gridRoot.localPosition = p;
+        _presetScreen = new Vector2Int(Screen.width, Screen.height);
+    }
+
+    void Update()
+    {
+        if (_activePreset != null && (Screen.width != _presetScreen.x || Screen.height != _presetScreen.y))
+            PlaceGridForScreen();
     }
 
     private void CreateSubmitPopup()
