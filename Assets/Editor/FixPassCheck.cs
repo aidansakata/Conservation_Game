@@ -489,10 +489,13 @@ public static class FixPassCheck
             GridManager.instance.OnSubmitClicked();
             yield return 0.3f;
             string pop = PopupScore();
+            // The popup's own line for the player: "<b>You</b>  N pts · ..." (F-3e layout).
+            var m = System.Text.RegularExpressions.Regex.Match(pop ?? "", @"You</b>\s+(\d+) pts");
+            string popYou = m.Success ? m.Groups[1].Value : "UNPARSED";
             int opt = Def.optUtil;
-            bool ok = hud == opt.ToString() && pop == $"{opt} pts" && refused.Count == 0;
+            bool ok = hud == opt.ToString() && popYou == opt.ToString() && refused.Count == 0;
             if (ok) pass++;
-            W($"F1 {id,-22} optUtil={opt}  sidebar='{hud}'  popup='{pop}'  sumUtilBought={SumUtilBought()}  bought={path.Count - refused.Count}/{path.Count}  patchesLeft='{HudBudget()}'  {(ok ? "MATCH" : "MISMATCH")}" +
+            W($"F1 {id,-22} optUtil={opt}  sidebar='{hud}'  popupYou='{popYou}'  sumUtilBought={SumUtilBought()}  bought={path.Count - refused.Count}/{path.Count}  patchesLeft='{HudBudget()}'  {(ok ? "MATCH" : "MISMATCH")}" +
               (refused.Count > 0 ? "  REFUSED " + string.Join(", ", refused) : ""));
         }
         W($"F1 RESULT {pass}/{F1Ids.Length} match");
