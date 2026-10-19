@@ -93,6 +93,27 @@ public static class FixPassCheck
         Debug.Log(msg);
     }
 
+    // WebGL build for local verification only, written outside the repo (path from the
+    // FIXPASS_WEBGL_OUT environment variable) so Build/WebGL and the itch.io archive made from
+    // it are untouched. Refuses to switch platforms.
+    [MenuItem("Tools/FixPass/F-7 WebGL build (outside repo)")]
+    public static void BuildWebGLOutsideRepo()
+    {
+        string outDir = Environment.GetEnvironmentVariable("FIXPASS_WEBGL_OUT");
+        if (string.IsNullOrEmpty(outDir)) outDir = Path.Combine(Path.GetTempPath(), "fixpass_webgl");
+        string msg;
+        if (EditorUserBuildSettings.activeBuildTarget != BuildTarget.WebGL)
+            msg = $"[FixPass] WEBGL BUILD SKIPPED: active target is {EditorUserBuildSettings.activeBuildTarget}, not WebGL";
+        else
+        {
+            var scenes = EditorBuildSettings.scenes.Where(s => s.enabled).Select(s => s.path).ToArray();
+            var report = BuildPipeline.BuildPlayer(scenes, outDir, BuildTarget.WebGL, BuildOptions.None);
+            msg = $"[FixPass] WEBGL BUILD {report.summary.result} -> {outDir}  errors={report.summary.totalErrors} warnings={report.summary.totalWarnings} time={report.summary.totalTime}";
+        }
+        File.WriteAllText(LOG, msg + "\nFINISHED\n");
+        Debug.Log(msg);
+    }
+
     [Serializable] class ReplayEntry { public string id; public string json; }
     [Serializable] class ReplayBundle { public List<ReplayEntry> entries; }
 
