@@ -96,9 +96,6 @@ public class TileFunctions : MonoBehaviour
     {
         if (tile.Locked) return;
 
-        List<Vector3Int> neighbors = GetNeighborPositions(tile.LocalPlace);
-        var tiles = GameTiles.instance.tiles;
-
         // CASE 1: BUY
         if (!tile.Purchased)
         {
@@ -109,9 +106,9 @@ public class TileFunctions : MonoBehaviour
                 if (habitatTile != null) tile.TilemapMember.SetTile(tile.LocalPlace, habitatTile);
                 tile.Purchased = true;
 
-                // Math
-                int ecoSum = tile.ecoVal + tile.ecoVal2 + tile.ecoVal3;
-                int tileValue = ecoSum + tile.bonus;
+                // Math: the score is the plain sum of utilities over purchased cells (no adjacency
+                // bonus), so it is in the same units as the level's optUtil.
+                int tileValue = tile.ecoVal + tile.ecoVal2 + tile.ecoVal3;
 
                 GameTiles.instance.score += tileValue;
                 tile.lastTotal = tileValue;
@@ -121,18 +118,6 @@ public class TileFunctions : MonoBehaviour
                 GameTiles.instance.boughtTiles[tile.LocalPlace] = tile;
 
                 Debug.Log($"Bought {tile.LocalPlace}. Score +{tileValue}. Budget remaining: {GameTiles.instance.budget}");
-
-                // Neighbors
-                for (int k = 0; k < neighbors.Count; k++)
-                {
-                    var nPos = neighbors[k];
-                    if (tiles.TryGetValue(nPos, out var nTile) && nTile.Purchased == false)
-                    {
-                        tile.applyBonus[k] = true;
-                        int nEcoSum = nTile.ecoVal + nTile.ecoVal2 + nTile.ecoVal3;
-                        nTile.bonus += (int)(nEcoSum * 0.1f);
-                    }
-                }
             }
             else
             {
@@ -155,19 +140,6 @@ public class TileFunctions : MonoBehaviour
             GameTiles.instance.boughtTiles.Remove(tile.LocalPlace);
 
             Debug.Log($"Sold {tile.LocalPlace}. Score -{tile.lastTotal}. Budget restored.");
-
-            // Neighbors
-            for (int k = 0; k < neighbors.Count; k++)
-            {
-                if (!tile.applyBonus[k]) continue;
-                var nPos = neighbors[k];
-                if (tiles.TryGetValue(nPos, out var nTile))
-                {
-                    int nEcoSum = nTile.ecoVal + nTile.ecoVal2 + nTile.ecoVal3;
-                    nTile.bonus -= (int)(nEcoSum * 0.1f);
-                    tile.applyBonus[k] = false;
-                }
-            }
         }
     }
 
