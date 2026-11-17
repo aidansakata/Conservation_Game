@@ -55,7 +55,7 @@ public class SinglePatchController : MonoBehaviour
                 break;
             case "road":
                 SetContent("Road", roadSprite, "Score: N/A",
-                    "Roads are impassable barriers for panthers and cannot be selected as part of the corridor. Wildlife crossings are needed to help panthers cross safely.");
+                    "Roads are dangerous for panthers and have low utility (0–20), but they can be selected as part of the corridor. Sometimes a corridor has to cross a road, and some crossings are better than others. Wildlife crossings are needed to help panthers cross safely.");
                 break;
             default:
                 Debug.LogWarning($"[SinglePatchController] Unknown tile type: {tileType}");
