@@ -36,7 +36,8 @@ public class GridManager : MonoBehaviour
 
     // Readability variants. These exist so the owner can compare options side by side; the
     // defaults are placeholders, not a decision.
-    public enum CityLabelStyle { Current, LargerFont, BlackWithWhiteOutline, WhiteHeavierOutline }
+    public enum CityLabelStyle { Current, LargerFont, BlackWithWhiteOutline, WhiteHeavierOutline,
+                                 PlateRoundedRect, PlateEllipse, CreamNoOutline }
     public enum HintMarkStyle { GoldAsterisk, GoldText }
     [Header("Readability variants (owner to choose)")]
     [SerializeField] private CityLabelStyle cityLabelStyle = CityLabelStyle.Current;
@@ -92,6 +93,11 @@ public class GridManager : MonoBehaviour
     private readonly Dictionary<Vector3Int, TextMeshPro> _labelByCell = new();
     private readonly List<GameObject> _hintMarks = new();
     private Sprite _solidRing, _dashedRing;
+    private Sprite _plateRoundedRect, _plateEllipse;
+    // Dr. Sefair's three mockups, sampled from his image.
+    private static readonly Color PlateRoundedRectColor = new Color32(0x20, 0x31, 0x1F, 0xFF);
+    private static readonly Color PlateEllipseColor = new Color32(0x22, 0x35, 0x20, 0xFF);
+    private static readonly Color CityCream = new Color32(0xFE, 0xF6, 0xC9, 0xFF);
     private Vector2 _ringSpriteSize;
     private bool _revealShown;
     private GameObject _revealLegend;
@@ -758,6 +764,7 @@ public class GridManager : MonoBehaviour
             tmp.outlineWidth = 0.3f;
             tmp.outlineColor = Color.black;
             tmp.fontMaterial.SetFloat(ShaderUtilities.ID_FaceDilate, 0f);
+            SetLabelPlate(tmp, null, default);
             if (!city) continue;
 
             switch (cityLabelStyle)
@@ -775,8 +782,81 @@ public class GridManager : MonoBehaviour
                     tmp.outlineWidth = 0.45f;
                     tmp.fontMaterial.SetFloat(ShaderUtilities.ID_FaceDilate, 0.4f);
                     break;
+                case CityLabelStyle.PlateRoundedRect:
+                    tmp.outlineWidth = 0f;
+                    SetLabelPlate(tmp, PlateSprite(false), PlateRoundedRectColor);
+                    break;
+                case CityLabelStyle.PlateEllipse:
+                    tmp.outlineWidth = 0f;
+                    SetLabelPlate(tmp, PlateSprite(true), PlateEllipseColor);
+                    break;
+                case CityLabelStyle.CreamNoOutline:
+                    tmp.color = CityCream;
+                    tmp.outlineWidth = 0f;
+                    break;
             }
         }
+    }
+
+    // A solid shape behind one label: a child SpriteRenderer one sorting order below the text,
+    // sized to the rendered digits plus padding. shape == null hides it.
+    private void SetLabelPlate(TextMeshPro tmp, Sprite shape, Color color)
+    {
+        var t = tmp.transform.Find("Plate");
+        if (shape == null) { if (t != null) t.gameObject.SetActive(false); return; }
+        SpriteRenderer sr;
+        if (t == null)
+        {
+            var go = new GameObject("Plate");
+            go.transform.SetParent(tmp.transform, false);
+            go.transform.localPosition = new Vector3(0f, 0f, 0.001f);
+            sr = go.AddComponent<SpriteRenderer>();
+            sr.sortingLayerID = tmp.sortingLayerID;
+            sr.sortingOrder = tmp.sortingOrder - 1;
+        }
+        else
+        {
+            t.gameObject.SetActive(true);
+            sr = t.GetComponent<SpriteRenderer>();
+        }
+        tmp.ForceMeshUpdate();
+        var b = tmp.textBounds;
+        float h = b.size.y * 1.45f;
+        float w = Mathf.Max(b.size.x + b.size.y * 0.8f, h);
+        sr.transform.localPosition = new Vector3(b.center.x, b.center.y, 0.001f);
+        // Scaled by height so the corner radius is a fixed fraction of it; sliced so the
+        // corners stay round however wide the number is.
+        sr.transform.localScale = new Vector3(h, h, 1f);
+        sr.sprite = shape;
+        sr.color = color;
+        sr.drawMode = SpriteDrawMode.Sliced;
+        sr.size = new Vector2(w / h, 1f);
+    }
+
+    // White shapes built once and tinted per style. Same approach as the ring sprites.
+    private Sprite PlateSprite(bool ellipse)
+    {
+        ref Sprite cached = ref (ellipse ? ref _plateEllipse : ref _plateRoundedRect);
+        if (cached != null) return cached;
+        const int n = 64;
+        float r = ellipse ? n * 0.5f : n * 0.3f;   // corner radius; an ellipse is all corner
+        var tex = new Texture2D(n, n, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Bilinear };
+        var px = new Color32[n * n];
+        for (int y = 0; y < n; y++)
+            for (int x = 0; x < n; x++)
+            {
+                float qx = Mathf.Max(Mathf.Abs(x + 0.5f - n * 0.5f) - (n * 0.5f - r), 0f);
+                float qy = Mathf.Max(Mathf.Abs(y + 0.5f - n * 0.5f) - (n * 0.5f - r), 0f);
+                float a = Mathf.Clamp01(r - Mathf.Sqrt(qx * qx + qy * qy) + 0.5f);
+                px[y * n + x] = new Color32(255, 255, 255, (byte)Mathf.RoundToInt(a * 255f));
+            }
+        tex.SetPixels32(px);
+        tex.Apply();
+        // The rounded rect slices at its corner radius; the ellipse has no border and stretches.
+        float border = ellipse ? 0f : Mathf.Ceil(r);
+        cached = Sprite.Create(tex, new Rect(0, 0, n, n), new Vector2(0.5f, 0.5f), n, 0, SpriteMeshType.FullRect,
+                               new Vector4(border, border, border, border));
+        return cached;
     }
 
     private void ClearValueLabels()
