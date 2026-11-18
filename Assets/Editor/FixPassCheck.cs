@@ -28,7 +28,8 @@ public static class FixPassCheck
     const string RUN = "FixPassCheck.run";
     const BindingFlags NP = BindingFlags.NonPublic | BindingFlags.Instance;
     static readonly string LOG = Environment.GetEnvironmentVariable("TEMP") + "/fixpass_log.txt";
-    static string ShotDir => Path.GetFullPath(Path.Combine(Application.dataPath, "../Screenshots/2026-10-19-fix")) + "/";
+    static string ShotDir => Path.GetFullPath(Path.Combine(Application.dataPath, "../Screenshots/" + (_shotSub ?? "2026-10-19-fix"))) + "/";
+    static string _shotSub;
 
     static readonly Stack<IEnumerator> Stack = new Stack<IEnumerator>();
     static double _waitUntil;
@@ -118,6 +119,7 @@ public static class FixPassCheck
     [Serializable] class ReplayBundle { public List<ReplayEntry> entries; }
 
     [MenuItem("Tools/FixPass/F-3..F-6 Visual evidence")] public static void RunVis() => Arm("VIS");
+    [MenuItem("Tools/FixPass/Contrast 2026-11-19 city label options")] public static void RunContrast() => Arm("CONTRAST");
 
     static void Arm(string run)
     {
@@ -240,6 +242,7 @@ public static class FixPassCheck
             _cfg.hideFlags |= HideFlags.DontUnloadUnusedAsset;
             _cfg.useBundledLevels = true;
         }
+        _shotSub = run == "CONTRAST" ? "2026-11-19-contrast" : null;
         Directory.CreateDirectory(ShotDir);
         W($"RUN {run}  Screen={Screen.width}x{Screen.height}");
         switch (run)
@@ -248,7 +251,125 @@ public static class FixPassCheck
             case "F2": yield return F2(); break;
             case "F7": yield return F7(); break;
             case "VIS": yield return Vis(); break;
+            case "CONTRAST": yield return Contrast(); break;
         }
+    }
+
+    // ---------------- 2026-11-19: city label contrast options ----------------
+    // One pinned 12x12 board, 1920x1080, no scaling. Every crop is a 1:1 cut of a full capture.
+    const string ContrastId = "level-9_landscape_8";
+
+    // The cell of the given type with the most same-type cells within two steps: the middle of
+    // the densest patch of that terrain.
+    static Vector3Int DensestCell(string type)
+    {
+        var d = Def; var hg = new HexagonGrid(d.width);
+        Vector3Int best = default; int bestN = -1;
+        for (int i = 0; i < d.CellCount; i++)
+        {
+            var c = new Vector3Int(i % d.width, i / d.width, 0);
+            if (TypeAt(c) != type) continue;
+            var ring = new HashSet<(int col, int row)> { (c.x, c.y) };
+            foreach (var n in hg.GetValidNeighbors(c.x, c.y).ToList()) { ring.Add(n); foreach (var m in hg.GetValidNeighbors(n.col, n.row)) ring.Add(m); }
+            int k = ring.Count(r => TypeAt(new Vector3Int(r.col, r.row, 0)) == type);
+            // Keep the crop on the board.
+            var s = CellScreen(c);
+            if (s.x < 260 || s.x > Screen.width - 260 || s.y < 180 || s.y > Screen.height - 180) continue;
+            if (k > bestN) { bestN = k; best = c; }
+        }
+        W($"CONTRAST densest {type}: ({best.x},{best.y}) with {bestN} {type} cells within two steps");
+        return best;
+    }
+
+    static string LabelInfo(Vector3Int c)
+    {
+        var tmp = Priv<Dictionary<Vector3Int, TextMeshPro>>(GridManager.instance, "_labelByCell")[c];
+        var plate = tmp.transform.Find("Plate");
+        string p = plate != null && plate.gameObject.activeSelf
+            ? $" plate={ColorUtility.ToHtmlStringRGB(plate.GetComponent<SpriteRenderer>().color)} order={plate.GetComponent<SpriteRenderer>().sortingOrder}/{tmp.sortingOrder}"
+            : " plate=none";
+        return $"'{tmp.text}' fill=#{ColorUtility.ToHtmlStringRGB(tmp.color)} outline={tmp.outlineWidth:0.00}{p}";
+    }
+
+    static void ApplyStyleToNonCity(int style)
+    {
+        const BindingFlags NS = BindingFlags.NonPublic | BindingFlags.Static;
+        var gm = GridManager.instance; var t = typeof(GridManager);
+        var setPlate = t.GetMethod("SetLabelPlate", NP); var plate = t.GetMethod("PlateSprite", NP);
+        foreach (var kv in Priv<Dictionary<Vector3Int, TextMeshPro>>(gm, "_labelByCell"))
+        {
+            if (TypeAt(kv.Key) == "city") continue;
+            var tmp = kv.Value;
+            switch (style)
+            {
+                case 4: case 5:
+                    tmp.outlineWidth = 0f;
+                    var color = (Color)t.GetField(style == 4 ? "PlateRoundedRectColor" : "PlateEllipseColor", NS).GetValue(null);
+                    setPlate.Invoke(gm, new object[] { tmp, plate.Invoke(gm, new object[] { style == 5 }), color });
+                    break;
+                case 6:
+                    tmp.color = (Color)t.GetField("CityCream", NS).GetValue(null);
+                    tmp.outlineWidth = 0f;
+                    break;
+            }
+        }
+    }
+
+    static IEnumerator Contrast()
+    {
+        SetFixedSize(1920, 1080);
+        yield return 1.5f;
+        W($"Screen {Screen.width}x{Screen.height}");
+        yield return LoadBoard(ContrastId);
+        W($"CONTRAST pinned {ContrastId} {Def.width}x{Def.height}");
+        var city = DensestCell("city"); var forest = DensestCell("forest");
+        var cs = CellScreen(city); var fs = CellScreen(forest);
+
+        var styles = new[] { (0, "current"), (4, "A-rounded-rect-plate"), (5, "B-ellipse-plate"), (6, "C-cream-no-outline") };
+        foreach (var (style, tag) in styles)
+        {
+            SetField("cityLabelStyle", style);
+            CallPrivate("ApplyLabelStyles");
+            yield return 0.4f;
+            W($"CONTRAST {tag}: city ({city.x},{city.y}) {LabelInfo(city)}  forest ({forest.x},{forest.y}) {LabelInfo(forest)}");
+            yield return Shot($"{tag}-full-board");
+            Crop($"{tag}-full-board", $"{tag}-city-crop-1to1", (int)cs.x - 240, (int)cs.y - 160, 480, 320);
+
+            // The game styles city numbers only. His mockups are on a green tile, so for the
+            // forest crop the same style is put on every non-city label, through GridManager's
+            // own plate code and colours.
+            ApplyStyleToNonCity(style);
+            yield return 0.4f;
+            W($"CONTRAST {tag} on forest: ({forest.x},{forest.y}) {LabelInfo(forest)}");
+            yield return Shot($"{tag}-on-forest-full-board");
+            Crop($"{tag}-on-forest-full-board", $"{tag}-forest-crop-1to1", (int)fs.x - 240, (int)fs.y - 160, 480, 320);
+            CallPrivate("ApplyLabelStyles");
+        }
+
+        // T-3: a hinted city tile under option C, with each hint mark style. Hints land on
+        // optimal cells; press until one is a city cell, then let the HINT label clear.
+        foreach (var (hstyle, htag) in new[] { (1, "goldtext"), (0, "goldasterisk") })
+        {
+            yield return LoadBoard(ContrastId);
+            SetField("cityLabelStyle", 6);
+            SetField("hintMarkStyle", hstyle);
+            CallPrivate("ApplyLabelStyles");
+            var revealed = Priv<HashSet<(int col, int row)>>(GridManager.instance, "_revealedHints");
+            Vector3Int? hinted = null; int presses = 0;
+            while (hinted == null && presses++ < 40)
+            {
+                GridManager.instance.OnHintClicked();
+                foreach (var h in revealed) if (TypeAt(new Vector3Int(h.col, h.row, 0)) == "city") { hinted = new Vector3Int(h.col, h.row, 0); break; }
+            }
+            if (hinted == null) { W($"CONTRAST hint {htag}: no city hint after {presses} presses"); continue; }
+            yield return 3.8f;
+            var hc = hinted.Value; var hs = CellScreen(hc);
+            W($"CONTRAST hint {htag}: city ({hc.x},{hc.y}) after {presses} presses, hinted cells {string.Join(" ", revealed.Select(h => $"({h.col},{h.row}){TypeAt(new Vector3Int(h.col, h.row, 0))}"))}  label {LabelInfo(hc)}");
+            yield return Shot($"T3-C-hint-{htag}-full-board");
+            Crop($"T3-C-hint-{htag}-full-board", $"T3-C-hint-{htag}-city-{hc.x}-{hc.y}-crop-1to1", (int)hs.x - 240, (int)hs.y - 160, 480, 320);
+        }
+        SetField("cityLabelStyle", 0);
+        SetField("hintMarkStyle", 0);
     }
 
     // ---------------- F-3 .. F-6 visual evidence ----------------
