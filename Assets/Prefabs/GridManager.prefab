@@ -144,6 +144,13 @@ MonoBehaviour:
   costLabelFontSize: 2
   hintLabelFontSize: 2.4
   goldTile: {fileID: 11400000, guid: 6515f0b2b4ae464d9f6820173b9d7ef6, type: 2}
+  levelLabel: {fileID: 0}
+  cityLabelStyle: 0
+  hintMarkStyle: 0
+  hintLabelSeconds: 3
+  revealPlayerColor: {r: 1, g: 1, b: 1, a: 1}
+  revealOptimalColor: {r: 1, g: 0.78, b: 0.12, a: 1}
+  revealOverlapColor: {r: 0.3019608, g: 0.8156863, b: 0.88235295, a: 1}
   gridSizePresets:
   - width: 8
     height: 8
@@ -167,3 +174,6 @@ MonoBehaviour:
   popupButterflySprite: {fileID: 21300000, guid: 5cdc06f61601dec488fc540cd2920f8e, type: 3}
   popupCanvas: {fileID: 0}
   budgetWarningText: {fileID: 0}
+  popupScrimAlpha: 0.3
+  popupBoardAlpha: 0.65
+  popupTextBackingAlpha: 0.6
