@@ -44,6 +44,15 @@ public class GridManager : MonoBehaviour
     [SerializeField] private HintMarkStyle hintMarkStyle = HintMarkStyle.GoldAsterisk;
     [SerializeField] private float hintLabelSeconds = 3f;
 
+    // One solid hex ring per state, differing only in colour. Set the exact values here.
+    [Header("Selection and reveal ring colours")]
+    [Tooltip("Player selected, not in the best corridor. Also the selection ring while playing, so it stays as it was after the reveal.")]
+    [SerializeField] private Color revealPlayerColor = new Color(1f, 1f, 1f, 1f);
+    [Tooltip("In the best corridor, not selected by the player.")]
+    [SerializeField] private Color revealOptimalColor = new Color(1f, 0.78f, 0.12f, 1f);
+    [Tooltip("Both: selected by the player and in the best corridor.")]
+    [SerializeField] private Color revealOverlapColor = new Color32(0x4D, 0xD0, 0xE1, 0xFF);
+
     [Header("Grid Size Presets")]
     [Tooltip("Per grid-size (width x height) transform for the Grid root. Keyed by loaded dimensions, NOT level number. The camera stays fixed; the grid is hand-placed per size.")]
     [SerializeField] private List<GridSizePreset> gridSizePresets = new List<GridSizePreset>
@@ -85,14 +94,11 @@ public class GridManager : MonoBehaviour
     // Cell treatments drawn over the terrain (purchased, reveal states) instead of tinting it,
     // so a state reads the same on every land type.
     private enum CellMark { Purchased, Overlap, PlayerOnly, OptimalOnly }
-    private static readonly Color MarkWhite = new Color(1f, 1f, 1f, 1f);
-    private static readonly Color MarkGold = new Color(1f, 0.78f, 0.12f, 1f);
-    private static readonly Color MarkRed = new Color(0.95f, 0.15f, 0.12f, 1f);
     private static readonly Color HintGold = new Color(1f, 0.8f, 0.2f, 1f);
     private readonly Dictionary<Vector3Int, SpriteRenderer> _cellMarks = new();
     private readonly Dictionary<Vector3Int, TextMeshPro> _labelByCell = new();
     private readonly List<GameObject> _hintMarks = new();
-    private Sprite _solidRing, _dashedRing;
+    private Sprite _solidRing;
     private Sprite _plateRoundedRect, _plateEllipse;
     // Dr. Sefair's three mockups, sampled from his image.
     private static readonly Color PlateRoundedRectColor = new Color32(0x20, 0x31, 0x1F, 0xFF);
@@ -1130,8 +1136,8 @@ public class GridManager : MonoBehaviour
         if (_submitPopup != null) _submitPopup.SetActive(false);
         if (_currentDef == null || tilesManager == null) return;
 
-        // Restore all terrain untinted; the three states are drawn as outlines over it, so each
-        // reads the same on every land type. Habitat is left as plain blue: it is marked optimal
+        // Restore all terrain untinted; the three states are drawn as solid outlines over it, one
+        // colour each, so each reads the same on every land type. Habitat is left as plain blue: it is marked optimal
         // in every landscape, so highlighting it would be noise.
         PaintTiles(_currentDef);
         ClearCellMarks();
@@ -1199,14 +1205,18 @@ public class GridManager : MonoBehaviour
             if (tr != null) { sr.sortingLayerID = tr.sortingLayerID; sr.sortingOrder = tr.sortingOrder + 1; }
             _cellMarks[cell] = sr;
         }
-        sr.sprite = mark == CellMark.OptimalOnly ? _dashedRing : _solidRing;
-        sr.color = mark switch
-        {
-            CellMark.Overlap => MarkGold,
-            CellMark.PlayerOnly => MarkRed,
-            _ => MarkWhite,
-        };
+        sr.sprite = _solidRing;
+        sr.color = MarkColor(mark);
     }
+
+    // Purchased (while playing) and PlayerOnly (after the reveal) share one colour on purpose:
+    // the ring the player drew stays as it was and means "what you chose".
+    private Color MarkColor(CellMark mark) => mark switch
+    {
+        CellMark.Overlap => revealOverlapColor,
+        CellMark.OptimalOnly => revealOptimalColor,
+        _ => revealPlayerColor,
+    };
 
     private void RemoveCellMark(Vector3Int cell)
     {
@@ -1240,11 +1250,10 @@ public class GridManager : MonoBehaviour
         foreach (var kv in _tileTypeMap)
             if (kv.Value is Tile t && t.sprite != null) { size = t.sprite.bounds.size; break; }
         _ringSpriteSize = size;
-        _solidRing = BuildRingSprite(size, false);
-        _dashedRing = BuildRingSprite(size, true);
+        _solidRing = BuildRingSprite(size);
     }
 
-    private static Sprite BuildRingSprite(Vector2 size, bool dashed)
+    private static Sprite BuildRingSprite(Vector2 size)
     {
         const int texW = 256;
         int texH = Mathf.Max(1, Mathf.RoundToInt(texW * size.y / size.x));
@@ -1275,11 +1284,6 @@ public class GridManager : MonoBehaviour
                 float t = d - inset;
                 float outer = Mathf.Clamp01(t + 0.5f) * Mathf.Clamp01(rim * 2f + band - t + 0.5f);
                 bool core = t > rim && t < rim + band;
-                if (dashed)
-                {
-                    float ang = Mathf.Atan2(p.y - cy, p.x - cx);
-                    if (((int)Mathf.Floor((ang + Mathf.PI) / (2f * Mathf.PI) * 24f)) % 2 == 1) outer = 0f;
-                }
                 byte a8 = (byte)Mathf.RoundToInt(outer * 255f);
                 px[y * texW + x] = core ? new Color32(255, 255, 255, a8) : new Color32(20, 20, 20, a8);
             }
@@ -1293,7 +1297,15 @@ public class GridManager : MonoBehaviour
     {
         if (!show) { if (_revealLegend != null) _revealLegend.SetActive(false); return; }
         if (_revealLegend == null) _revealLegend = BuildRevealLegend();
-        if (_revealLegend != null) _revealLegend.SetActive(true);
+        if (_revealLegend == null) return;
+        // Re-read the colours each time, so a value changed in the Inspector shows on the next reveal.
+        var marks = new[] { CellMark.PlayerOnly, CellMark.OptimalOnly, CellMark.Overlap };
+        for (int i = 0; i < marks.Length; i++)
+        {
+            var sw = _revealLegend.transform.Find($"Swatch{i}");
+            if (sw != null) sw.GetComponent<Image>().color = MarkColor(marks[i]);
+        }
+        _revealLegend.SetActive(true);
     }
 
     private GameObject BuildRevealLegend()
@@ -1311,18 +1323,19 @@ public class GridManager : MonoBehaviour
         bg.color = new Color(0.12f, 0.08f, 0.04f, 0.82f);
         bg.raycastTarget = false;
 
-        var entries = new (string text, Sprite sprite, Color color)[]
+        // Same order as ShowRevealLegend's colour refresh: player, optimal, both.
+        var entries = new (string text, Color color)[]
         {
-            ("Your pick, in the best corridor", _solidRing, MarkGold),
-            ("Your pick, not in the best corridor", _solidRing, MarkRed),
-            ("Best corridor, you missed it", _dashedRing, MarkWhite),
+            ("Your pick, not in the best corridor", MarkColor(CellMark.PlayerOnly)),
+            ("Best corridor, you did not pick it", MarkColor(CellMark.OptimalOnly)),
+            ("Both: your pick, in the best corridor", MarkColor(CellMark.Overlap)),
         };
         for (int i = 0; i < entries.Length; i++)
         {
             float x0 = i / 3f, x1 = (i + 1) / 3f;
             var sw = NewStretch($"Swatch{i}", panel, new Vector2(x0 + 0.01f, 0.08f), new Vector2(x0 + 0.05f, 0.92f));
             var img = sw.gameObject.AddComponent<Image>();
-            img.sprite = entries[i].sprite;
+            img.sprite = _solidRing;
             img.color = entries[i].color;
             img.preserveAspect = true;
             img.raycastTarget = false;
