@@ -34,19 +34,19 @@ public class SinglePatchController : MonoBehaviour
         switch (tileType.ToLower())
         {
             case "forest":
-                SetContent("Forest", forestSprite, "Score: 80–100",
+                SetContent("Forest", forestSprite, "Score: 80-100",
                     "Forests are the Florida panther's home. They give panthers places to hunt for food, hide, and raise their kittens safely.");
                 break;
             case "city":
-                SetContent("City", citySprite, "Score: 1–20",
+                SetContent("City", citySprite, "Score: 1-20",
                     "Cities and urban areas are difficult for panthers to cross safely. Heavy traffic and loss of natural habitat make these areas dangerous.");
                 break;
             case "farmland":
-                SetContent("Farmland", farmlandSprite, "Score: 30–60",
+                SetContent("Farmland", farmlandSprite, "Score: 30-60",
                     "Farmlands offer some open space for panthers to move through, but lack the shelter and prey density of natural habitats.");
                 break;
             case "grassland":
-                SetContent("Grassland", grasslandSprite, "Score: 40–70",
+                SetContent("Grassland", grasslandSprite, "Score: 40-70",
                     "Grasslands provide open corridors for panther movement and support prey species like deer that panthers depend on.");
                 break;
             case "habitat":
@@ -55,7 +55,7 @@ public class SinglePatchController : MonoBehaviour
                 break;
             case "road":
                 SetContent("Road", roadSprite, "Score: N/A",
-                    "Roads are dangerous for panthers and have low utility (0–20), but they can be selected as part of the corridor. Sometimes a corridor has to cross a road, and some crossings are better than others. Wildlife crossings are needed to help panthers cross safely.");
+                    "Roads are dangerous for panthers and have low utility (0-20), but they can be selected as part of the corridor. Sometimes a corridor has to cross a road, and some crossings are better than others. Wildlife crossings are needed to help panthers cross safely.");
                 break;
             default:
                 Debug.LogWarning($"[SinglePatchController] Unknown tile type: {tileType}");
