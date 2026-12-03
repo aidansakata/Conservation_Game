@@ -83,6 +83,12 @@ public class GridManager : MonoBehaviour
     [SerializeField] private Sprite popupButterflySprite;
     [SerializeField] private Canvas popupCanvas;
     [SerializeField] private TextMeshProUGUI budgetWarningText;
+    [Tooltip("Dark tint over the whole screen while the popup is open.")]
+    [SerializeField, Range(0f, 1f)] private float popupScrimAlpha = 0.3f;
+    [Tooltip("Opacity of the popup's parchment board. The text, logo and buttons on it stay opaque.")]
+    [SerializeField, Range(0f, 1f)] private float popupBoardAlpha = 0.65f;
+    [Tooltip("Opacity of the parchment-coloured card directly behind the results text, which keeps the text legible while the board around it is see-through. 0 hides it.")]
+    [SerializeField, Range(0f, 1f)] private float popupTextBackingAlpha = 0.6f;
 
     private GameObject _submitPopup;
     private TextMeshProUGUI _resultText;
@@ -950,7 +956,7 @@ public class GridManager : MonoBehaviour
         overlayRect.offsetMin = Vector2.zero;
         overlayRect.offsetMax = Vector2.zero;
         var overlayImg = _submitPopup.AddComponent<Image>();
-        overlayImg.color = new Color(0f, 0f, 0f, 0.55f);
+        overlayImg.color = new Color(0f, 0f, 0f, popupScrimAlpha);
 
         // Board panel — slightly lower to give logo room above top edge
         var boardGO = new GameObject("Board");
@@ -965,6 +971,8 @@ public class GridManager : MonoBehaviour
         boardImg.sprite = popupBoardSprite;
         boardImg.type = Image.Type.Simple;
         boardImg.preserveAspect = true;
+        // Semi-transparent so the grid shows through; children are separate graphics and stay opaque.
+        boardImg.color = new Color(1f, 1f, 1f, popupBoardAlpha);
 
         // Logo — overlaps top edge of board, shifted right toward center
         var logoGO = new GameObject("Logo");
@@ -1040,8 +1048,11 @@ public class GridManager : MonoBehaviour
         rbRect.sizeDelta = new Vector2(310f, 280f);
         rbRect.anchoredPosition = new Vector2(-172.020004f, -76.809998f);
         var rbImg = resultsBoxGO.AddComponent<Image>();
-        rbImg.color = new Color(0.98f, 0.93f, 0.78f, 1f);
-        rbImg.enabled = false;
+        rbImg.sprite = PlateSprite(false);
+        rbImg.type = Image.Type.Sliced;
+        rbImg.color = new Color(0.98f, 0.93f, 0.78f, popupTextBackingAlpha);
+        rbImg.raycastTarget = false;
+        rbImg.enabled = popupTextBackingAlpha > 0f;
 
         // Results label — parented to ResultsBox
         var resultsLabelGO = new GameObject("ResultsLabel");
